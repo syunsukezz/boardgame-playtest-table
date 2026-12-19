@@ -1,14 +1,15 @@
 // 素材の取り込み（R15, R16, R24）。山札（1枚ずつ／シート、山札ごとの裏面）と盤面。ホストだけが使う。
 import { BOARD_MAX_EDGE, CARD_MAX_EDGE, importImage, importSheet } from '../assets/import';
+import type { SheetLayout } from '../assets/sheet';
 import type { AssetStore, StoredAsset } from '../assets/store';
 import type { CommandBody, NewCardSpec } from '../core/commands';
 import type { Placement } from '../core/state';
 import { openDialog } from './dialog';
 import { h } from './dom';
+import { createSheetPicker } from './sheet-picker';
 
 /** 盤面の長い辺の大きさ（卓の単位） */
 export const BOARD_LONG_SIDE = 6;
-const SHEET_MAX = 20;
 
 /** ファイル名からカードの名前を作る（拡張子を除く）。 */
 export function cardNameFromFile(fileName: string, index: number): string {
@@ -63,18 +64,10 @@ export function openImportDialog(o: ImportDialogOptions): void {
   const modeSingle = h('input', { type: 'radio', name: 'imp-mode', value: 'single', checked: true });
   const modeSheet = h('input', { type: 'radio', name: 'imp-mode', value: 'sheet' });
   const faceFiles = h('input', { type: 'file', accept: 'image/*', multiple: true });
-  const sheetFile = h('input', { type: 'file', accept: 'image/*' });
-  const rows = h('input', { type: 'number', min: 1, max: SHEET_MAX, step: 1, value: 3, class: 'num' });
-  const cols = h('input', { type: 'number', min: 1, max: SHEET_MAX, step: 1, value: 3, class: 'num' });
+  const picker = createSheetPicker(() => dlg?.setOkEnabled(!busy && valid()));
   const backFile = h('input', { type: 'file', accept: 'image/*' });
   const singleBox = h('div', { class: 'field' }, h('div', {}, '表の画像（複数選べます。1ファイル＝1枚）'), faceFiles);
-  const sheetBox = h(
-    'div',
-    { class: 'field' },
-    h('div', {}, 'シート画像（1枚）'),
-    sheetFile,
-    h('div', { class: 'row' }, h('label', {}, '行 ', rows), h('label', {}, '列 ', cols)),
-  );
+  const sheetBox = picker.root;
   const deckBox = h(
     'div',
     {},
@@ -100,16 +93,13 @@ export function openImportDialog(o: ImportDialogOptions): void {
     boardBox.hidden = deck;
     singleBox.hidden = !modeSingle.checked;
     sheetBox.hidden = modeSingle.checked;
+    dlg.root.classList.toggle('wide', deck && !modeSingle.checked);
     dlg.setOkEnabled(!busy && valid());
-  };
-  const intIn = (el: HTMLInputElement): number | null => {
-    const n = Number(el.value);
-    return Number.isInteger(n) && n >= 1 && n <= SHEET_MAX ? n : null;
   };
   const valid = (): boolean => {
     if (kindBoard.checked) return (boardFile.files?.length ?? 0) > 0;
     if (modeSingle.checked) return (faceFiles.files?.length ?? 0) > 0;
-    return (sheetFile.files?.length ?? 0) > 0 && intIn(rows) !== null && intIn(cols) !== null;
+    return picker.problem() === null;
   };
 
   const run = async (): Promise<boolean> => {
@@ -122,9 +112,7 @@ export function openImportDialog(o: ImportDialogOptions): void {
       single: modeSingle.checked,
       boardFile: boardFile.files?.[0],
       faceFiles: [...(faceFiles.files ?? [])],
-      sheetFile: sheetFile.files?.[0],
-      rows: intIn(rows),
-      cols: intIn(cols),
+      sheets: picker.entries().map((e) => ({ file: e.file, layout: { ...e.layout } as SheetLayout })),
       backFile: backFile.files?.[0],
     };
     /** キャンセル後は何も追加しない。 */
@@ -156,14 +144,18 @@ export function openImportDialog(o: ImportDialogOptions): void {
           cards.push({ faceHash: a.hash, backHash: back.hash, name: cardNameFromFile(files[i]!.name, i) });
         }
       } else {
-        const list = await importSheet(input.sheetFile!, input.rows!, input.cols!, CARD_MAX_EDGE);
-        for (const [i, a] of list.entries()) {
-          if (!put(a)) return false;
-          cards.push({ faceHash: a.hash, backHash: back.hash, name: `カード${i + 1}` });
+        for (const [si, sheet] of input.sheets.entries()) {
+          status.textContent = `取り込み中… シート ${si + 1}/${input.sheets.length}（${sheet.file.name}）を切り出しています`;
+          const list = await importSheet(sheet.file, sheet.layout, CARD_MAX_EDGE);
+          for (const a of list) {
+            if (!put(a)) return false;
+            cards.push({ faceHash: a.hash, backHash: back.hash, name: `カード${cards.length + 1}` });
+          }
         }
       }
       if (cancelled) return false;
       o.submit({ type: 'spawnDeck', cards, placement: o.placement() });
+      picker.dispose();
       return true;
     } catch (e) {
       console.error(e);
@@ -176,7 +168,7 @@ export function openImportDialog(o: ImportDialogOptions): void {
     }
   };
 
-  const dlg = openDialog({
+  const dlg: ReturnType<typeof openDialog> = openDialog({
     title: '取り込み',
     body: [
       h('div', { class: 'checks' }, h('label', {}, kindDeck, '山札（カード）'), h('label', {}, kindBoard, '盤面')),
@@ -188,6 +180,7 @@ export function openImportDialog(o: ImportDialogOptions): void {
     onOk: run,
     onCancel: () => {
       cancelled = true;
+      picker.dispose();
     },
   });
   dlg.root.addEventListener('change', update);
