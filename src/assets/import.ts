@@ -1,6 +1,6 @@
 // 画像の取り込み（ブラウザ専用）。縮小して WebP にし、使えなければ PNG にする（KTD9）。
 import { sha256Hex } from './hash';
-import { fitLongEdge, sheetRects } from './sheet';
+import { fitLongEdge, layoutRects, type SheetLayout } from './sheet';
 import type { StoredAsset } from './store';
 
 export const CARD_MAX_EDGE = 1024;
@@ -41,12 +41,14 @@ export async function importImage(file: Blob, maxLongEdge: number, maxTextureSiz
   }
 }
 
-/** シートを rows×cols に切り分け、1枚ずつ取り込む（行優先）。 */
-export async function importSheet(file: Blob, rows: number, cols: number, maxLongEdge: number): Promise<StoredAsset[]> {
+/** シートを設定どおりに切り分け、1枚ずつ取り込む（行優先）。画像に収まらない設定は例外にする。 */
+export async function importSheet(file: Blob, layout: SheetLayout, maxLongEdge: number): Promise<StoredAsset[]> {
   const bmp = await createImageBitmap(file);
   try {
+    const res = layoutRects(bmp.width, bmp.height, layout);
+    if (!res.ok) throw new Error(res.reason);
     const out: StoredAsset[] = [];
-    for (const r of sheetRects(bmp.width, bmp.height, rows, cols)) {
+    for (const r of res.rects) {
       out.push(await drawScaled(bmp, r.x, r.y, r.width, r.height, maxLongEdge));
     }
     return out;
