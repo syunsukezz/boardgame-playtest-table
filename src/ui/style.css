@@ -112,6 +112,7 @@ input.num { width: 5em; }
 .sheet-handle.top, .sheet-handle.bottom { cursor: ns-resize; }
 .sheet-handle:hover { stroke: #ffb74d55; }
 .sheet-controls .row { margin: 4px 0; }
+.modal .warn { color: #ffb74d; margin: 4px 0; }
 .sheet-thumbs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; align-items: center; }
 .sheet-thumbs canvas { background: #111418; border-radius: 3px; }
 .modal h2 { margin: 0 0 10px; font-size: 18px; }

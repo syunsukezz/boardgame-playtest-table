@@ -11,15 +11,19 @@ class FakeImage {
   onerror: (() => void) | null = null;
   set src(url: string) {
     const name = urlToName.get(url) ?? '';
-    queueMicrotask(() => {
+    const done = (): void => {
       if (name.startsWith('bad')) return this.onerror?.();
       this.naturalWidth = 400;
       this.naturalHeight = 300;
       this.onload?.();
-    });
+    };
+    // slow で始まる名前は、テストが好きなときに読み込みを終わらせる
+    if (name.startsWith('slow')) slowLoads.push(done);
+    else queueMicrotask(done);
   }
 }
 const urlToName = new Map<string, string>();
+const slowLoads: (() => void)[] = [];
 
 beforeEach(() => {
   let n = 0;
@@ -38,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   urlToName.clear();
+  slowLoads.length = 0;
 });
 
 async function tick(): Promise<void> {
@@ -118,6 +123,63 @@ describe('シート選択', () => {
     }
     [...p.root.querySelectorAll('button')].find((b) => b.textContent?.includes('全シートに適用'))!.click();
     expect(p.problem()).toContain('多すぎます');
+  });
+
+  it('合計が上限を超えたことを、画面に理由として出す', async () => {
+    const { p } = pick(Array.from({ length: 4 }, (_, i) => `s${i}.png`));
+    await tick();
+    for (const label of ['行', '列']) {
+      const f = field(p, label);
+      f.value = '20';
+      f.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    [...p.root.querySelectorAll('button')].find((b) => b.textContent?.includes('全シートに適用'))!.click();
+    expect(p.root.querySelector('.warn')!.textContent).toContain('カードが多すぎます');
+  });
+
+  it('選んでいないシートが読み込めないときも、一覧に ⚠ と理由が出る', async () => {
+    const { p } = pick(['a.png', 'bad.png']);
+    await tick();
+    const names = [...p.root.querySelectorAll('.sheet-list button')].map((b) => b.textContent);
+    expect(names).toEqual(['a.png（9枚）', '⚠ bad.png']);
+    expect(p.root.querySelector('.warn')!.textContent).toBe('⚠ bad.png: 画像を読み込めません');
+  });
+
+  it('行・列が上限を超えるときは、切り出し枠を描かず理由を出す', async () => {
+    const { p } = pick(['a.png']);
+    await tick();
+    expect(p.root.querySelectorAll('.sheet-cells rect')).toHaveLength(9);
+    for (const label of ['行', '列']) {
+      const f = field(p, label);
+      f.value = '1000';
+      f.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(p.root.querySelectorAll('.sheet-cells rect')).toHaveLength(0);
+    // 選んでいるシートの問題は status に1回だけ出る（warn と重ならない）
+    expect(p.root.querySelector('.muted[aria-live]')!.textContent).toContain('20以下');
+    expect(p.root.querySelector('.warn')!.textContent).toBe('');
+  });
+
+  it('選んでいるシートの理由と、別のシートの理由が両方見える', async () => {
+    const { p } = pick(['bad.png', 'c.png']);
+    await tick();
+    // 並びは bad.png, c.png。c.png を選んで行を0にする
+    [...p.root.querySelectorAll<HTMLButtonElement>('.sheet-list button')].find((b) => b.textContent?.includes('c.png'))!.click();
+    const rows = field(p, '行');
+    rows.value = '0';
+    rows.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(p.root.querySelector('.muted[aria-live]')!.textContent).toBe('⚠ 行と列は1以上にしてください');
+    expect(p.root.querySelector('.warn')!.textContent).toBe('⚠ bad.png: 画像を読み込めません');
+  });
+
+  it('別のシートの読み込みが終わっても、入力途中の値を上書きしない', async () => {
+    const { p } = pick(['a.png', 'slow.png']);
+    await tick();
+    const rows = field(p, '行');
+    rows.value = '12'; // 入力途中（まだ input イベントは来ていない）
+    slowLoads.shift()!();
+    expect(rows.value).toBe('12');
+    expect(p.root.querySelector('.sheet-list')!.textContent).toContain('slow.png（9枚）');
   });
 
   it('dispose で読み込み用の URL を解放する', async () => {

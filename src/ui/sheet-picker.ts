@@ -1,5 +1,5 @@
 // シートの選択・プレビュー・調整（複数枚）。DOM とブラウザの画像だけに触れ、切り出しの計算は assets/sheet に任せる。
-import { defaultLayout, dragEdge, layoutRects, sortByName, type Edge, type SheetLayout } from '../assets/sheet';
+import { defaultLayout, dragEdge, layoutRects, sortByName, type Edge, type Rect, type SheetLayout } from '../assets/sheet';
 import { MAX_SPAWN_CARDS } from '../core/validate-command';
 import { button, h } from './dom';
 
@@ -32,6 +32,13 @@ export function checkEntry(e: Pick<SheetEntry, 'width' | 'height' | 'loadError' 
   return res.ok ? { problem: null, count: res.rects.length } : { problem: res.reason, count: 0 };
 }
 
+/** 描いてよい切り出し枠。問題のある設定（行・列が多すぎる、収まらない等）では空にする。 */
+export function drawableRects(e: Pick<SheetEntry, 'width' | 'height' | 'loadError' | 'layout'>): Rect[] {
+  if (checkEntry(e).problem !== null) return [];
+  const res = layoutRects(e.width, e.height, e.layout);
+  return res.ok ? res.rects : [];
+}
+
 export interface SheetPicker {
   root: HTMLElement;
   /** 選んだ順（ファイル名順）のシート */
@@ -47,7 +54,7 @@ function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<strin
   return el;
 }
 
-type NumKey = Exclude<keyof SheetLayout, never>;
+type NumKey = keyof SheetLayout;
 const FIELDS: { key: NumKey; label: string; group: 'grid' | 'margin' | 'gap' }[] = [
   { key: 'rows', label: '行', group: 'grid' },
   { key: 'cols', label: '列', group: 'grid' },
@@ -68,6 +75,8 @@ export function createSheetPicker(onChange: () => void): SheetPicker {
   const listBox = h('div', { class: 'sheet-list' });
   const previewBox = h('div', { class: 'sheet-preview' });
   const status = h('p', { class: 'muted', 'aria-live': 'polite' });
+  /** 取り込めない理由（全シートを通して最初の1件）。 */
+  const warn = h('p', { class: 'warn', 'aria-live': 'polite' });
   const thumbs = h('div', { class: 'sheet-thumbs' });
   const inputs = new Map<NumKey, HTMLInputElement>();
   const applyAll = button('この設定を全シートに適用', () => {
@@ -111,15 +120,21 @@ export function createSheetPicker(onChange: () => void): SheetPicker {
     controls,
     h('div', { class: 'row' }, applyAll),
     status,
+    warn,
     thumbs,
   );
-  root.hidden = false;
   previewBox.hidden = controls.hidden = applyAll.hidden = true;
 
   function clearEntries(): void {
     for (const e of list) URL.revokeObjectURL(e.url);
     list = [];
     selected = 0;
+  }
+
+  /** 画像の読み込みが終わった。選んでいるシートならプレビューを作る。それ以外は一覧と文言だけ直す（入力途中の値やドラッグを壊さない）。 */
+  function onSettled(entry: SheetEntry): void {
+    if (list[selected] === entry) rebuild();
+    else refresh(false);
   }
 
   fileInput.addEventListener('change', () => {
@@ -131,11 +146,11 @@ export function createSheetPicker(onChange: () => void): SheetPicker {
       img.onload = () => {
         entry.width = img.naturalWidth;
         entry.height = img.naturalHeight;
-        if (!disposed && list.includes(entry)) rebuild();
+        if (!disposed && list.includes(entry)) onSettled(entry);
       };
       img.onerror = () => {
         entry.loadError = true;
-        if (!disposed && list.includes(entry)) rebuild();
+        if (!disposed && list.includes(entry)) onSettled(entry);
       };
       img.src = url;
       list.push(entry);
@@ -187,9 +202,8 @@ export function createSheetPicker(onChange: () => void): SheetPicker {
   function drawOverlay(e: SheetEntry): void {
     if (!cellsG || !frame) return;
     const { layout: l, width: W, height: H } = e;
-    const res = layoutRects(W, H, l);
     cellsG.replaceChildren();
-    if (res.ok) for (const r of res.rects) cellsG.append(svgEl('rect', { x: r.x, y: r.y, width: r.width, height: r.height }));
+    for (const r of drawableRects(e)) cellsG.append(svgEl('rect', { x: r.x, y: r.y, width: r.width, height: r.height }));
     const x1 = Math.min(Math.max(0, l.marginLeft || 0), W);
     const y1 = Math.min(Math.max(0, l.marginTop || 0), H);
     const x2 = Math.max(x1, Math.min(W, W - (l.marginRight || 0)));
@@ -220,9 +234,8 @@ export function createSheetPicker(onChange: () => void): SheetPicker {
       thumbs.replaceChildren();
       const e = list[selected];
       if (!e || disposed) return;
-      const res = layoutRects(e.width, e.height, e.layout);
-      if (!res.ok || e.layout.rows > SHEET_MAX || e.layout.cols > SHEET_MAX) return;
-      for (const r of res.rects.slice(0, THUMB_MAX)) {
+      const rects = drawableRects(e);
+      for (const r of rects.slice(0, THUMB_MAX)) {
         const k = THUMB_EDGE / Math.max(r.width, r.height);
         const c = h('canvas', { width: Math.max(1, Math.round(r.width * k)), height: Math.max(1, Math.round(r.height * k)) });
         try {
@@ -232,7 +245,7 @@ export function createSheetPicker(onChange: () => void): SheetPicker {
         }
         thumbs.append(c);
       }
-      if (res.rects.length > THUMB_MAX) thumbs.append(h('span', { class: 'muted' }, `ほか${res.rects.length - THUMB_MAX}枚`));
+      if (rects.length > THUMB_MAX) thumbs.append(h('span', { class: 'muted' }, `ほか${rects.length - THUMB_MAX}枚`));
     });
   }
 
@@ -259,11 +272,15 @@ export function createSheetPicker(onChange: () => void): SheetPicker {
     renderList();
     const cur = e ? checkEntry(e) : null;
     const total = list.reduce((n, x) => n + checkEntry(x).count, 0);
+    const why = list.length > 0 ? problem() : null;
+    // 選んでいるシートの問題はここに、全体で最初の問題（別のシートや合計の上限）は warn に出す。同じものは1回だけ。
+    const same = !!e && !!cur?.problem && why === `${e.file.name}: ${cur.problem}`;
     status.textContent = !e
       ? ''
       : cur?.problem
         ? `⚠ ${cur.problem}`
         : `このシート: ${cur!.count}枚` + (list.length > 1 ? ` ／ 全${list.length}シートの合計: ${total}枚` : '');
+    warn.textContent = why && !same ? `⚠ ${why}` : '';
     onChange();
   }
 
@@ -272,7 +289,8 @@ export function createSheetPicker(onChange: () => void): SheetPicker {
     listBox.hidden = list.length <= 1;
     list.forEach((e, i) => {
       const c = checkEntry(e);
-      const b = button(`${c.problem && e.width > 0 ? '⚠ ' : ''}${e.file.name}${e.width > 0 && !c.problem ? `（${c.count}枚）` : ''}`, () => {
+      const loading = !e.loadError && e.width === 0;
+      const b = button(`${c.problem && !loading ? '⚠ ' : ''}${e.file.name}${!c.problem ? `（${c.count}枚）` : ''}`, () => {
         selected = i;
         rebuild();
       });
